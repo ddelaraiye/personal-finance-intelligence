@@ -18,10 +18,20 @@ See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the current milesto
 |---|---|
 | `docs/spec/` | Product spec, data model, accounting rules, acceptance tests, implementation plan |
 | `db/migrations/` | Versioned PostgreSQL migrations (+ `*.down.sql` rollback scripts) |
-| `app/` | Minimal Python ledger access layer (psycopg 3) |
+| `app/` | Minimal Python access layer (psycopg 3): ledger + ingestion pipeline |
 | `tests/` | Acceptance tests (AT-xxx) executed against a fresh test database |
 | `scripts/` | Migration runner, seed and dev tooling |
 | `IMPLEMENTATION_STATUS.md` | Execution record: milestones, evidence, defects, next tasks |
+
+## Ingestion (Milestone 2)
+
+The acquisition pipeline lives in `app/ingestion/`: an OS-neutral source
+adapter contract, a synthetic MTN MoMo fixture parser (`mtn_sms_v0`), two-layer
+duplicate detection (content fingerprint + provider reference), a review
+queue for ambiguous messages, and an idempotent manual cash service. It uses
+synthetic fixtures only — no production SMS capture, and real parser patterns
+require verified redacted samples (see `docs/spec/INGESTION_SPEC.md` and
+`docs/DECISIONS.md` D15–D20).
 
 ## Quickstart
 
