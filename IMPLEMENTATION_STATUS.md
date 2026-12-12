@@ -118,6 +118,28 @@ See `docs/DECISIONS.md` (Known limitations): negative asset balances are permitt
 
 - `docs/DECISIONS.md` D1–D14, including RLS design (`app.current_owner_id` session context, fail closed), the deferred constraint trigger, the header-amount invariant, currency consistency guards, inactive-account transfer protection, and the migration runner/rollback strategy.
 
+### Verification log
+
+Independent re-verification runs (fresh clone, fresh database, every claim re-executed):
+
+**Run A — Milestone 1 implementation run (2026-12-12, feature branch before merge).** Initial development run: 23/23 tests passed on a fresh PostgreSQL 18.6 database. Superseded by the re-verification runs below, which repeat the full procedure against the merged `main`.
+
+**Run B — independent re-verification of merged `main` (2026-12-12).**
+Environment: Python 3.12.16 / pytest 9.0.2 / psycopg 3.3.10; PostgreSQL **18.6** (embedded distribution via `scripts/start_dev_db.py`); fresh clone of `main` at merge commit `1ee439504651ec9c998be1510e9e3130b69afbc7`.
+
+| Step | Command (abbreviated) | Result |
+|---|---|---|
+| Fresh migration apply | `apply_migrations.py --ensure-db` (db `pfi_dev`) | `Applied 1 migration(s): 001_initial_schema.sql` |
+| Idempotency | re-run same command | `No pending migrations.` |
+| Seed + re-run | `seed_initial_accounts.py` | owner + MTN MoMo Wallet 1/2 + Physical Cash, all balance 0; second run creates a fresh owner cleanly |
+| Rollback round trip | `apply → rollback → table count → re-apply` | rollback leaves only `schema_migrations`; re-apply restores schema |
+| Acceptance suite | `PFI_TEST_DSN=… PFI_TEST_DB=pfi_test python -m pytest -v` | **23 passed, 0 failed, 0 skipped** (0.57s) |
+| Direct SQL unbalanced-posting evidence | evidence script: draft tx debit 5,000 / credit 4,000 → direct `status='posted'` flip → COMMIT | `COMMIT REJECTED: Transaction <uuid> is marked posted but journal entries are not balanced (debits 5000, credits 4000)` — context `PL/pgSQL function enforce_posted_transaction_balances()`; transaction remains `draft` after rollback |
+| Derived balance evidence | `post_transaction` of balanced 2,550 expense | `financial_account_balances` returns `-2550` exactly (integer arithmetic) |
+| Spec provenance | byte-diff `docs/spec/*` vs engineering package v0.1 | all 9 documents identical; preserved migration identical except its documented provenance header note |
+
+Both runs executed in this repository's documented workflow; no test result above was assumed from prior state.
+
 ## Deferred work
 
 - Telecel Cash ingestion (account may exist as inactive; ingestion stays off).
