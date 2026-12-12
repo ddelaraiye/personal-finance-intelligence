@@ -2,7 +2,7 @@
 
 Execution record for the Personal Finance Intelligence System. Updated as work progresses.
 
-Last updated: 2026-12-13 (Milestone 2 closure audit: publication history corrected to match the actual Git/remote state; see Milestone 2 → Publication history)
+Last updated: 2026-12-13 (Milestone 2 closure audit: publication history corrected to match the actual Git/remote state — see Milestone 2 → Publication history; fresh-clone re-verification Run D recorded in the Milestone 2 verification log)
 
 ## Product milestones
 
@@ -215,7 +215,7 @@ The original status text claimed "Done — PR #3" before any publication had hap
 
 **Run C — implementation run (2026-12-12).** 41/41 passed on a fresh PostgreSQL 18.6 database against local commit `3d8b11d`; full log at `docs/evidence/milestone2_pytest_41_passed.log`.
 
-**Run D — independent fresh-clone re-verification of merged `main` (2026-12-13).** Fresh `git clone` of `ddelaraiye/personal-finance-intelligence` at the PR #3 merge commit; PostgreSQL 18.6 embedded server; fresh throwaway database; migrations 001+002 applied by the session fixture. Result recorded here after the run: **41 passed, 0 failed, 0 skipped**; full log preserved at `docs/evidence/milestone2_freshclone_pytest_41_passed.log` (added by the follow-up verification PR, following the Milestone 1 PR #2 pattern).
+**Run D — independent fresh-clone re-verification of merged `main` (executed 2026-12-12 17:57 UTC).** Fresh `git clone` of `ddelaraiye/personal-finance-intelligence`, checked out at the PR #3 merge commit `226dd46755ede306f33641215989812f5f078230`. Byte-identity of the implementation re-verified on the clone (`diff -r --brief` of `app/`, `tests/`, `db/`, `scripts/`, `docs/spec/` against the original `3d8b11d` staging — zero differences). Embedded PostgreSQL **18.6** server; this run the server exposed a Unix socket only (no TCP listener on 5432), so the suite ran against the socket conninfo — same engine, same fresh-database protocol. Fresh throwaway database `pfi_test_m2audit` (dropped + recreated + migrations 001+002 applied by the session fixture). Command: `PFI_TEST_DSN="host=<pgdata> user=postgres dbname=postgres" PFI_TEST_DB=pfi_test_m2audit python -m pytest -v`. Result: **41 passed, 0 failed, 0 skipped** in 0.82s. Full log: `docs/evidence/milestone2_freshclone_pytest_41_passed.log` (recorded by PR #4, following the Milestone 1 PR #2 pattern).
 
 ## Next recommended task
 
