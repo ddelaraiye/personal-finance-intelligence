@@ -111,6 +111,23 @@ ALTER TABLE purchase_funding
     ADD COLUMN released_reason text,
     ADD COLUMN note text;
 
+-- The Milestone 1 stub made (owner, purchase, transaction) the PRIMARY KEY,
+-- which would forbid ever allocating the same transaction to the same
+-- purchase again after a release — blocking legitimate corrections ("user
+-- edits a purchase after its funding transaction has been posted"). Nothing
+-- in M1/M2 uses this table (schema-only stub, no code references), so 003
+-- replaces that constraint the same way 002 promoted the reference index:
+-- at most one ACTIVE allocation per pair; released history rows are kept.
+ALTER TABLE purchase_funding DROP CONSTRAINT purchase_funding_pkey;
+
+CREATE UNIQUE INDEX uq_purchase_funding_active_pair
+    ON purchase_funding(owner_id, purchase_id, transaction_id)
+    WHERE released_at IS NULL;
+
+CREATE INDEX idx_purchase_funding_tx_active
+    ON purchase_funding(owner_id, transaction_id)
+    WHERE released_at IS NULL;
+
 COMMENT ON COLUMN purchase_funding.released_at IS
     'NULL while the allocation is active and counts towards expenditure; once set, the allocation is historical bookkeeping only.';
 COMMENT ON COLUMN purchase_funding.released_reason IS
@@ -185,8 +202,9 @@ BEGIN
         WHERE owner_id = p_owner_id
           AND purchase_id = p_purchase_id
           AND transaction_id = p_transaction_id
+          AND released_at IS NULL
     ) THEN
-        RAISE EXCEPTION 'Transaction % is already allocated to purchase %; release it first',
+        RAISE EXCEPTION 'Transaction % is already actively allocated to purchase %; release it first',
             p_transaction_id, p_purchase_id;
     END IF;
 
@@ -764,13 +782,16 @@ BEGIN
     END IF;
 
     -- Same-owner FKs guarantee the pairing; RLS scopes visibility.
+    -- A user assignment is confirmed at creation: confirmed_at is set then;
+    -- system/import suggestions stay unconfirmed until the user confirms.
     INSERT INTO item_classifications (
         owner_id, purchase_item_id, classification_label_id,
-        confidence, assigned_by, confirmed_by_user
+        confidence, assigned_by, confirmed_by_user, confirmed_at
     )
     VALUES (
         p_owner_id, p_purchase_item_id, p_classification_label_id,
-        p_confidence, p_assigned_by, p_assigned_by = 'user'
+        p_confidence, p_assigned_by, p_assigned_by = 'user',
+        CASE WHEN p_assigned_by = 'user' THEN now() END
     )
     ON CONFLICT (owner_id, purchase_item_id, classification_label_id) DO NOTHING;
 

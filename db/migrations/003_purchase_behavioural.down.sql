@@ -31,6 +31,14 @@ DROP FUNCTION IF EXISTS seed_default_classification_labels(uuid);
 DROP FUNCTION IF EXISTS release_purchase_funding(uuid, uuid, uuid, text);
 DROP FUNCTION IF EXISTS allocate_purchase_funding(uuid, uuid, uuid, bigint);
 
+DROP INDEX IF EXISTS uq_purchase_records_owner_source_key;
+DROP INDEX IF EXISTS uq_purchase_funding_active_pair;
+DROP INDEX IF EXISTS idx_purchase_funding_tx_active;
+
+-- Restore the Milestone 1 stub constraint replaced by 003.
+ALTER TABLE purchase_funding
+    ADD CONSTRAINT purchase_funding_pkey PRIMARY KEY (owner_id, purchase_id, transaction_id);
+
 -- Columns added by 003 (order: children first to avoid dependency issues)
 ALTER TABLE item_classifications DROP COLUMN IF EXISTS confirmed_at;
 ALTER TABLE purchase_funding
@@ -41,7 +49,5 @@ ALTER TABLE purchase_funding
 ALTER TABLE purchase_records
     DROP COLUMN IF EXISTS status,
     DROP COLUMN IF EXISTS source_key;
-
-DROP INDEX IF EXISTS uq_purchase_records_owner_source_key;
 
 COMMIT;
