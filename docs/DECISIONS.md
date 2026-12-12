@@ -331,8 +331,9 @@ itemisation/funding is enrichment that may still be corrected.
   expenditure), reversals compensate earlier postings, income/fees/adjustments
   are not purchase funding. Tightest safe rule; widening it later is a
   one-line change plus test updates.
-- Duplicate (purchase, transaction) pairs are rejected ("release it first");
-  after a release, funding continues with a different transaction.
+- Duplicate **active** (purchase, transaction) pairs are rejected ("release it
+  first"). After a release the SAME pair may be re-allocated with a corrected
+  amount (D31); funding may also continue with a different transaction.
 - Purchase values, funding allocations and ledger values are kept conceptually
   distinct and are reconciled by views (D26), never collapsed into one number.
 
@@ -444,3 +445,34 @@ coverage belongs to the reporting milestone). Transactions still carry no
 accounting category (D20 unchanged); classification is item-level. No
 purchase↔transaction metadata rewriting: posted financial facts remain
 immutable; purchases reference them.
+
+## Milestone 3 — late implementation corrections (D31–D32)
+
+### D31 — `purchase_funding` stub primary key replaced by an active-pair unique index
+
+The Milestone 1 stub table made `(owner_id, purchase_id, transaction_id)` the
+PRIMARY KEY, which would forbid ever allocating the same transaction to the
+same purchase again after a release — freezing the "user edits a purchase
+after its funding transaction has been posted" correction path the M3
+authorisation explicitly required. Nothing in M1/M2 uses the table (schema-only
+stub, zero code references), so migration 003 replaces the constraint the same
+way migration 002 promoted the provider-reference index:
+
+- `uq_purchase_funding_active_pair` — `UNIQUE (owner_id, purchase_id,
+  transaction_id) WHERE released_at IS NULL`: at most one ACTIVE allocation
+  per pair (race-safe: allocators are serialised by row locks, D23);
+- `idx_purchase_funding_tx_active` — capacity lookups per transaction;
+- released rows are retained as append-only history;
+- the `.down.sql` restores the stub primary key exactly (round-trip verified).
+
+Pinned by `test_release_then_reallocate_same_pair_with_corrected_amount`.
+
+### D32 — User assignments are confirmed at creation (`confirmed_at`)
+
+`assign_item_classification` originally set `confirmed_by_user = true` for
+`assigned_by = 'user'` but left `confirmed_at` NULL (only
+`confirm_item_classification` set it), producing contradictory provenance
+(user-confirmed with no confirmation time). Migration 003 now sets
+`confirmed_at = now()` when the assignment is a user confirmation; system and
+import suggestions keep `confirmed_at IS NULL` until the user explicitly
+confirms them. Pinned in `test_provenance_user_assignment_is_confirmed_immediately`.

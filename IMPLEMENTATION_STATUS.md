@@ -2,7 +2,7 @@
 
 Execution record for the Personal Finance Intelligence System. Updated as work progresses.
 
-Last updated: 2026-12-13 (Milestone 2 closure audit: publication history corrected to match the actual Git/remote state — see Milestone 2 → Publication history; fresh-clone re-verification Run D recorded in the Milestone 2 verification log)
+Last updated: 2026-12-13 (Milestone 3 implementation: purchase and behavioural data layer — migration 003, purchase services, funding integrity, cash purchase integration, classification provenance, behavioural observations; late corrections D31/D32; full suite 106 passed on fresh PostgreSQL 18.6)
 
 ## Product milestones
 
@@ -11,7 +11,7 @@ Last updated: 2026-12-13 (Milestone 2 closure audit: publication history correct
 | 0 | Repository and environment reconnaissance | Done |
 | 1 | PostgreSQL accounting foundation (schema, posting, transfers, reversals, balances, RLS) | **Done — PR #1 (feature/milestone-1-postgres-foundation → main)** |
 | 2 | Acquisition foundation (source adapters, parser runs, review queue) | **Implemented and tested — published via PR #3 (feature/milestone-2-acquisition-foundation → main)** |
-| 3 | Purchase and behavioural model | Not started |
+| 3 | Purchase and behavioural model | **Implemented and tested — migration 003 + `app/purchases/*` services; exit criteria AT-040..AT-046 passing; branch `milestone-3-purchase-behavioural` @ `b899117` verified from a fresh clone; publication via Milestone 3 pull request PENDING (next session)** |
 | 4 | Intelligence foundation | Not started |
 | 5 | Reporting and application experience | Not started |
 
@@ -219,4 +219,134 @@ The original status text claimed "Done — PR #3" before any publication had hap
 
 ## Next recommended task
 
-Milestone 3 — Purchase and behavioural model: `purchase_records`/`purchase_items` services over the existing schema, classification labels (accounting/nutritional/behavioural kept distinct), funding links from posted transactions; exit criteria AT-040..AT-046. The ingestion pipeline provides the posted, provenance-linked transactions that purchase records will group.
+Milestone 4 — Intelligence foundation: consume the purchase/behavioural data
+layer (classification dimensions, observations, funding reconciliation) to
+build behaviour profiles, prompt versions and the insight lifecycle. The M3
+schema deliberately preserved `analysis_periods`, `behavior_profiles`,
+`profile_snapshots`, `prompt_versions`/`prompt_configurations`, `insights`,
+`insight_evaluations` and `user_feedback` untouched for this milestone.
+
+## Milestone 3 — execution record
+
+### Scope delivered (M3 implementation authorisation)
+
+Prioritised exactly as authorised: purchase records → purchase items →
+funding allocations → cash purchase integration → funding validation and
+reconciliation → classification labels and item classifications → behavioural
+observations. Reused existing M1/M2 services and conventions throughout (SQL
+functions + thin Python wrappers + `pfi_app`/RLS test path; the manual cash
+service is reused, not duplicated).
+
+- **Migration 003** (`db/migrations/003_purchase_behavioural.sql` +
+  `.down.sql`): turns the Milestone 1 purchase/behaviour stub tables into the
+  working substrate — lifecycle state machine, purchase idempotency keys,
+  funding bookkeeping (active vs released allocations), controlled
+  allocate/release functions with row locking, deferred constraint-trigger
+  backstops (capacity, eligibility, purchase bounds, item totals, currency
+  consistency), reversal auto-release trigger, reconciliation views
+  (`purchase_reconciliation`, `expenditure_reconciliation`; security_invoker),
+  classification provenance column (`confirmed_at`), default label seeds,
+  `pfi_app` grants. The M1/M2 accounting and acquisition schema is untouched.
+- **Purchase services** (`app/purchases/`): `service.py` (lifecycle CRUD,
+  items, allocate/release funding, funding summary, owner expenditure
+  reconciliation), `classification.py` (labels, seed, provenance-aware
+  assign/confirm), `behaviour.py` (optional observations), `cash.py`
+  (`record_cash_purchase` — reuses `record_manual_cash_transaction`).
+- **Funding integrity** (authorisation §3): eligible transaction types and
+  capacity validated in the controlled function; competing allocations
+  serialised by row locks (two-connection race test); over-allocation,
+  non-expense funding, unposted funding, currency mismatch, over-funding,
+  item-total contradictions and funded-purchase cancellation all rejected at
+  COMMIT even when bypassing the service; reversals release allocations
+  automatically; purchase/ledger/allocation values stay conceptually distinct
+  with named reconciliation definitions (purchase-declared,
+  ledger-confirmed/allocated, unallocated, unreconciled difference).
+- **Cash purchases** (authorisation §3 correction): a normal new cash purchase
+  = posted cash expense transaction (existing M2 service) + funding allocation
+  + completion in one atomic operation; retries idempotent via purchase
+  `source_key`; historical/incomplete purchases recordable without confirmed
+  ledger funding and distinguishable via reconciliation state.
+- **Posted-transaction protection**: posted facts remain immutable (M1 guards
+  untouched); purchases only ever reference transactions; funding changes are
+  allocation bookkeeping, never ledger rewrites.
+
+### Files created/modified (feature branch)
+
+| File | Purpose |
+|---|---|
+| `db/migrations/003_purchase_behavioural.sql` (+ `.down.sql`) | Purchase/behaviour enablements (see above) |
+| `app/purchases/__init__.py` | Public purchase-domain surface |
+| `app/purchases/service.py` | Purchase lifecycle, items, funding allocations, reconciliation wrappers |
+| `app/purchases/classification.py` | Label CRUD + seeding + provenance-aware assign/confirm |
+| `app/purchases/behaviour.py` | Optional behavioural observations |
+| `app/purchases/cash.py` | Cash purchase integration (reuses M2 manual service) |
+| `tests/purchase_helpers.py` | Shared expense/transfer posting helpers |
+| `tests/test_purchases.py` | AT-040, AT-042, AT-045, AT-046 + lifecycle/idempotency/incomplete-purchase tests |
+| `tests/test_purchases_funding.py` | AT-041 + funding integrity, concurrency, reversals, cash integration, reconciliation, DB-bypass backstops |
+| `tests/test_purchases_classification.py` | AT-043, AT-044 + provenance + ownership/RLS over M3 tables |
+| `docs/DECISIONS.md` | D21–D32 with rationale (D31/D32 are late implementation corrections) |
+
+### Verification evidence (2026-12-13, fresh PostgreSQL 18.6)
+
+- **Combined suite on a fresh throwaway database** (session fixture drops +
+  recreates the database and applies migrations 001+002+003): **106 passed,
+  0 failed, 0 skipped** in 1.66s — all 41 Milestone 1/2 tests still green
+  (full regression), plus 65 new Milestone 3 tests. Full execution log
+  preserved **in-repo** at `docs/evidence/milestone3_pytest_106_passed.log`
+  (the superseded 105-test implementation log from the pre-correction commit
+  is retained for provenance).
+- Acceptance mapping: AT-040 (`test_at040_purchase_with_multiple_items` +
+  item-total backstop), AT-041 (`test_at041_purchase_funded_by_multiple_transactions`
+  + cross-account variant), AT-042 (`test_at042_purchase_without_behavioural_metadata`
+  + observation-never-blocks variant), AT-043 (multi-label per dimension +
+  per-item independence + idempotency), AT-044 (three dimensions coexist on
+  one item; same name across dimensions; independent of transaction
+  categories; seeded sets), AT-045 (expected/actual independent + negative
+  rejected at database), AT-046 (boundaries 1/5 accepted; 0/6 rejected via
+  service guard and via direct database CHECK).
+- Database-level integrity demonstrated by bypass tests (raw SQL, no service):
+  over-allocation, transfer/unposted funding and currency mismatch rejected at
+  COMMIT by the deferred constraint triggers; lifecycle guard rejects
+  forward-only violations and frozen cancelled purchases at statement time.
+- Concurrency: two independent `pfi_app` connections race for one
+  transaction's capacity — the racer is refused after the first commits, and
+  active allocations total exactly the transaction amount.
+- Migration 003 verified: fresh-database apply (standalone
+  `apply_migrations.py --ensure-db` prints `Applied 3 migration(s)`),
+  idempotent re-run, and full down/up round trip (rollback removes only the
+  003 additions — restoring the Milestone 1 stub exactly, including the
+  replaced `purchase_funding` primary key, per D31 — re-apply restores them).
+- Seed script unchanged and verified against the migrated database.
+- **Fresh-clone verification (2026-12-13):** a clean `git clone` of this
+  repository checked out at the branch tip
+  `b8991177d9f097de812b6d2e26a40ab0edff7c26`, fresh database `pfi_m3_clone_verify`
+  with migrations 001+002+003 applied (fresh + idempotent re-run), 003
+  rollback round trip (stub PK restored), then the full suite:
+  **106 passed, 0 failed, 0 skipped** in 1.91s. Log:
+  `docs/evidence/milestone3_freshclone_pytest_106_passed.log`.
+- **Publication status: PENDING.** The branch `milestone-3-purchase-behavioural`
+  is complete and verified locally, but the GitHub publication path used for
+  Milestones 1–2 (the GitHub contents-API integration) was unavailable in the
+  implementation session, and no git-push credentials exist in the build
+  environment. Publication therefore happens as the first step of the next
+  session: push this branch, open the Milestone 3 pull request into `main`,
+  and record the merge commit here. The in-repo evidence above predates
+  publication and refers to the exact branch commit; the fresh-clone
+  procedure is identical to Milestone 2's Run D and is re-run after the
+  merge (as PR #4 did for Milestone 2).
+
+### Known limitations (accepted for Milestone 3)
+
+- Only `expense` transactions may fund purchases (D22); widening needs a
+  deliberate rule change plus tests.
+- Allocation uses the transaction **header** amount as the capacity bound; a
+  purchase funded by a fee-bearing transaction funds at goods+fee (the fee is
+  part of what was paid).
+- Re-allocating the same (purchase, transaction) pair while it is ACTIVE is
+  rejected; after a release the same pair can be re-allocated with a corrected
+  amount (D31) and released rows remain append-only history.
+- Purchase totals may be NULL (incomplete records); such purchases are
+  excluded from declared totals and shown as `allocated_open_total` rather
+  than being presented as complete spending (feeds AT-064 later).
+- Classification versioning deliberately omitted (D27/D30); intelligence
+  generation stays out of scope for M3 (D30).
