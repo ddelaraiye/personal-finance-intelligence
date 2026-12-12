@@ -1,0 +1,131 @@
+# Milestone 3 post-merge verification against the ACTUAL merged main
+# Repository: https://github.com/ddelaraiye/personal-finance-intelligence
+# Verified commit: e136592c340e9488dacffe6adc04f8999ef3b456 (merge of PR #6 into main)
+# Date: 2026-12-13
+# Procedure: clean git clone of main -> fresh database pfi_m3_main_suite (drop+create by
+#   conftest) -> migrations 001-003 applied -> full suite through the pfi_app role (RLS)
+# Separate migration check (fresh database pfi_m3_main_verify, /home/z/my-project/scripts/m3_main_migration_check.py):
+#   fresh apply "Applied 3 migration(s): 001, 002, 003" | idempotent re-run "No pending migrations"
+#   | 003 .down.sql round trip: 003 columns/indexes removed, stub purchase_funding PRIMARY KEY
+#   restored, re-apply restores status column, uq_purchase_funding_active_pair,
+#   allocate_purchase_funding, expenditure_reconciliation view, confirmed_at column — ALL PASSED
+
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.0.2, pluggy-1.6.0 -- /home/z/.venv/bin/python
+cachedir: .pytest_cache
+metadata: {'Python': '3.12.16', 'Platform': 'Linux-5.10.134-013.15.kangaroo.al8.x86_64-x86_64-with-glibc2.41', 'Packages': {'pytest': '9.0.2', 'pluggy': '1.6.0'}, 'Plugins': {'Faker': '40.1.2', 'metadata': '3.1.1', 'asyncio': '1.3.0', 'ddtrace': '4.2.2', 'cov': '7.0.0', 'json-report': '1.5.0', 'anyio': '4.13.0'}}
+rootdir: /home/z/my-project/work/m3-main-verify
+configfile: pyproject.toml
+testpaths: tests
+plugins: Faker-40.1.2, metadata-3.1.1, asyncio-1.3.0, ddtrace-4.2.2, cov-7.0.0, json-report-1.5.0, anyio-4.13.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 106 items
+
+tests/test_accounts_ownership.py::test_at001_two_mtn_wallets_remain_distinct PASSED [  0%]
+tests/test_accounts_ownership.py::test_at002_physical_cash_account PASSED [  1%]
+tests/test_accounts_ownership.py::test_at003_telecel_exists_inactive_without_ingestion PASSED [  2%]
+tests/test_accounts_ownership.py::test_at004_owner_cannot_read_or_write_another_owners_data PASSED [  3%]
+tests/test_accounts_ownership.py::test_at004_unset_owner_context_fails_closed PASSED [  4%]
+tests/test_accounts_ownership.py::test_at005_financial_account_maps_to_same_owner_asset_ledger PASSED [  5%]
+tests/test_accounts_ownership.py::test_seed_functions_are_idempotent PASSED [  6%]
+tests/test_ingestion.py::test_at030_same_message_ingested_twice_creates_one_event PASSED [  7%]
+tests/test_ingestion.py::test_at030b_same_provider_reference_via_reworded_message_never_posts_twice PASSED [  8%]
+tests/test_ingestion.py::test_at031_same_amount_similar_timestamps_not_merged PASSED [  9%]
+tests/test_ingestion.py::test_at032_unknown_message_becomes_review_item PASSED [ 10%]
+tests/test_ingestion.py::test_at033_balance_notification_is_not_income PASSED [ 11%]
+tests/test_ingestion.py::test_at034_fee_posted_separately_from_principal PASSED [ 12%]
+tests/test_ingestion.py::test_at035_parser_version_and_confidence_stored PASSED [ 13%]
+tests/test_ingestion.py::test_at036_unresolved_wallet_enters_review_then_approve_binds_account PASSED [ 14%]
+tests/test_ingestion.py::test_at036b_approve_without_resolving_account_is_rejected PASSED [ 15%]
+tests/test_ingestion.py::test_at037a_resolvable_reversal_links_and_restores_balance PASSED [ 16%]
+tests/test_ingestion.py::test_at037b_unresolvable_reversal_enters_review PASSED [ 16%]
+tests/test_ingestion.py::test_at038_otp_and_unrelated_messages_excluded_before_persistence PASSED [ 17%]
+tests/test_ingestion.py::test_pipeline_money_received_credits_income PASSED [ 18%]
+tests/test_ingestion.py::test_pipeline_wallet_transfer_moves_between_own_wallets PASSED [ 19%]
+tests/test_ingestion.py::test_pipeline_cash_deposit PASSED               [ 20%]
+tests/test_ingestion.py::test_pipeline_failed_transaction_creates_no_posting PASSED [ 21%]
+tests/test_ingestion.py::test_manual_cash_expense_and_idempotent_retry PASSED [ 22%]
+tests/test_ingestion.py::test_manual_cash_withdrawal_with_fee PASSED     [ 23%]
+tests/test_ledger.py::test_at010_expense_2550_minor_units PASSED         [ 24%]
+tests/test_ledger.py::test_at010b_transaction_with_category PASSED       [ 25%]
+tests/test_ledger.py::test_at011_receive_500_credits_income PASSED       [ 26%]
+tests/test_ledger.py::test_at012_internal_transfer_is_not_income_or_expense PASSED [ 27%]
+tests/test_ledger.py::test_at012b_transfer_rejects_bad_inputs PASSED     [ 28%]
+tests/test_ledger.py::test_at013_withdrawal_with_separate_fee PASSED     [ 29%]
+tests/test_ledger.py::test_at014a_post_function_rejects_unbalanced_transaction PASSED [ 30%]
+tests/test_ledger.py::test_at014b_database_rejects_unbalanced_posted_transaction_at_commit PASSED [ 31%]
+tests/test_ledger.py::test_at014c_database_rejects_posted_transaction_without_two_lines PASSED [ 32%]
+tests/test_ledger.py::test_at015_both_debit_and_credit_rejected PASSED   [ 33%]
+tests/test_ledger.py::test_at016_neither_debit_nor_credit_rejected PASSED [ 33%]
+tests/test_ledger.py::test_at017_posted_journal_entries_cannot_be_edited_or_deleted PASSED [ 34%]
+tests/test_ledger.py::test_at018_reversal_preserves_original_and_restores_balance PASSED [ 35%]
+tests/test_ledger.py::test_at019_unposted_transactions_do_not_affect_balances PASSED [ 36%]
+tests/test_ledger.py::test_at019b_void_transactions_do_not_affect_balances PASSED [ 37%]
+tests/test_ledger.py::test_at020_money_columns_are_bigint_and_sums_are_exact PASSED [ 38%]
+tests/test_purchases.py::test_at040_purchase_with_multiple_items PASSED  [ 39%]
+tests/test_purchases.py::test_at040_item_amounts_cannot_exceed_known_total PASSED [ 40%]
+tests/test_purchases.py::test_at042_purchase_without_behavioural_metadata PASSED [ 41%]
+tests/test_purchases.py::test_at042_observation_is_optional_and_never_blocks_accounting PASSED [ 42%]
+tests/test_purchases.py::test_lifecycle_happy_path PASSED                [ 43%]
+tests/test_purchases.py::test_lifecycle_transitions_are_forward_only PASSED [ 44%]
+tests/test_purchases.py::test_cancelled_purchases_are_frozen PASSED      [ 45%]
+tests/test_purchases.py::test_cannot_cancel_purchase_with_active_allocations PASSED [ 46%]
+tests/test_purchases.py::test_incomplete_historical_purchase_is_valid_and_distinguishable PASSED [ 47%]
+tests/test_purchases.py::test_at045_expected_and_actual_duration_independent PASSED [ 48%]
+tests/test_purchases.py::test_at045_negative_durations_rejected_at_database PASSED [ 49%]
+tests/test_purchases.py::test_at046_utility_boundary_values_accepted[1] PASSED [ 50%]
+tests/test_purchases.py::test_at046_utility_boundary_values_accepted[5] PASSED [ 50%]
+tests/test_purchases.py::test_at046_utility_out_of_range_rejected[0] PASSED [ 51%]
+tests/test_purchases.py::test_at046_utility_out_of_range_rejected[6] PASSED [ 52%]
+tests/test_purchases.py::test_at046_utility_is_optional PASSED           [ 53%]
+tests/test_purchases.py::test_at046_database_check_rejects_utility_out_of_range_directly PASSED [ 54%]
+tests/test_purchases.py::test_purchase_source_key_is_idempotent PASSED   [ 55%]
+tests/test_purchases_classification.py::test_at043_item_with_multiple_labels_per_dimension PASSED [ 56%]
+tests/test_purchases_classification.py::test_at043_multiple_items_independent_classifications PASSED [ 57%]
+tests/test_purchases_classification.py::test_at043_assign_is_idempotent_per_label PASSED [ 58%]
+tests/test_purchases_classification.py::test_at044_three_dimensions_coexist_on_one_item PASSED [ 59%]
+tests/test_purchases_classification.py::test_at044_same_name_allowed_across_dimensions_but_not_within PASSED [ 60%]
+tests/test_purchases_classification.py::test_at044_accounting_labels_are_independent_of_transaction_categories PASSED [ 61%]
+tests/test_purchases_classification.py::test_at044_default_label_sets_seeded_per_dimension PASSED [ 62%]
+tests/test_purchases_classification.py::test_provenance_system_suggestion_is_not_user_confirmed PASSED [ 63%]
+tests/test_purchases_classification.py::test_provenance_user_assignment_is_confirmed_immediately PASSED [ 64%]
+tests/test_purchases_classification.py::test_provenance_invalid_assigned_by_rejected PASSED [ 65%]
+tests/test_purchases_classification.py::test_provenance_confirm_requires_existing_classification PASSED [ 66%]
+tests/test_purchases_classification.py::test_observation_requires_purchase_or_item PASSED [ 66%]
+tests/test_purchases_classification.py::test_observation_planned_status_domain PASSED [ 67%]
+tests/test_purchases_classification.py::test_observation_situation_and_state_are_free_form PASSED [ 68%]
+tests/test_purchases_classification.py::test_owner_cannot_see_or_modify_anothers_purchases PASSED [ 69%]
+tests/test_purchases_classification.py::test_cross_owner_funding_is_impossible PASSED [ 70%]
+tests/test_purchases_classification.py::test_cross_owner_item_classification_is_impossible PASSED [ 71%]
+tests/test_purchases_classification.py::test_observations_are_owner_isolated PASSED [ 72%]
+tests/test_purchases_classification.py::test_unset_owner_context_fails_closed PASSED [ 73%]
+tests/test_purchases_funding.py::test_at041_purchase_funded_by_multiple_transactions PASSED [ 74%]
+tests/test_purchases_funding.py::test_at041_multiple_transactions_on_different_accounts PASSED [ 75%]
+tests/test_purchases_funding.py::test_one_transaction_funds_multiple_purchases PASSED [ 76%]
+tests/test_purchases_funding.py::test_partial_funding_and_unallocated_purchase_amount PASSED [ 77%]
+tests/test_purchases_funding.py::test_purchase_with_unknown_total_can_still_be_funded PASSED [ 78%]
+tests/test_purchases_funding.py::test_expense_without_purchase_is_visible_as_unallocated PASSED [ 79%]
+tests/test_purchases_funding.py::test_only_posted_expense_transactions_can_fund PASSED [ 80%]
+tests/test_purchases_funding.py::test_funding_capacity_is_capped_at_transaction_amount PASSED [ 81%]
+tests/test_purchases_funding.py::test_known_purchase_total_cannot_be_over_funded PASSED [ 82%]
+tests/test_purchases_funding.py::test_currency_mismatch_rejected PASSED  [ 83%]
+tests/test_purchases_funding.py::test_duplicate_active_pair_allocation_rejected PASSED [ 83%]
+tests/test_purchases_funding.py::test_release_then_reallocate_same_pair_with_corrected_amount PASSED [ 84%]
+tests/test_purchases_funding.py::test_release_then_reallocate_with_different_transaction PASSED [ 85%]
+tests/test_purchases_funding.py::test_release_with_no_active_allocation_rejected PASSED [ 86%]
+tests/test_purchases_funding.py::test_database_rejects_over_allocation_at_commit PASSED [ 87%]
+tests/test_purchases_funding.py::test_database_rejects_funding_a_transfer_at_commit PASSED [ 88%]
+tests/test_purchases_funding.py::test_database_rejects_funding_an_unposted_transaction_at_commit PASSED [ 89%]
+tests/test_purchases_funding.py::test_database_rejects_currency_mismatch_bypass PASSED [ 90%]
+tests/test_purchases_funding.py::test_concurrent_allocations_are_serialised_not_double_counted PASSED [ 91%]
+tests/test_purchases_funding.py::test_concurrent_allocations_split_remaining_capacity PASSED [ 92%]
+tests/test_purchases_funding.py::test_reversal_releases_allocations_automatically PASSED [ 93%]
+tests/test_purchases_funding.py::test_reversed_transaction_cannot_be_reallocated PASSED [ 94%]
+tests/test_purchases_funding.py::test_cash_purchase_posts_transaction_and_funding PASSED [ 95%]
+tests/test_purchases_funding.py::test_cash_purchase_with_fee_keeps_fee_as_separate_component PASSED [ 96%]
+tests/test_purchases_funding.py::test_cash_purchase_retry_with_idempotency_key PASSED [ 97%]
+tests/test_purchases_funding.py::test_cash_purchase_failure_leaves_no_partial_state PASSED [ 98%]
+tests/test_purchases_funding.py::test_cash_purchase_failure_mid_flow_rolls_back_everything PASSED [ 99%]
+tests/test_purchases_funding.py::test_reversing_cash_purchase_transaction_releases_funding PASSED [100%]
+
+============================= 106 passed in 1.84s ==============================

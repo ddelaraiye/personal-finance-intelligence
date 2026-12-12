@@ -2,7 +2,7 @@
 
 Execution record for the Personal Finance Intelligence System. Updated as work progresses.
 
-Last updated: 2026-12-13 (Milestone 3 implementation: purchase and behavioural data layer — migration 003, purchase services, funding integrity, cash purchase integration, classification provenance, behavioural observations; late corrections D31/D32; full suite 106 passed on fresh PostgreSQL 18.6)
+Last updated: 2026-12-13 (Milestone 3 MERGED: PR #6 → main at `e136592`; post-merge verification re-run against the actual merged main from a clean clone — migration 003 fresh-apply + idempotent re-run + rollback round trip, full suite 106 passed; application delivery path recorded: Windows desktop next, then Android)
 
 ## Product milestones
 
@@ -11,9 +11,30 @@ Last updated: 2026-12-13 (Milestone 3 implementation: purchase and behavioural d
 | 0 | Repository and environment reconnaissance | Done |
 | 1 | PostgreSQL accounting foundation (schema, posting, transfers, reversals, balances, RLS) | **Done — PR #1 (feature/milestone-1-postgres-foundation → main)** |
 | 2 | Acquisition foundation (source adapters, parser runs, review queue) | **Implemented and tested — published via PR #3 (feature/milestone-2-acquisition-foundation → main)** |
-| 3 | Purchase and behavioural model | **Implemented and tested — migration 003 + `app/purchases/*` services; exit criteria AT-040..AT-046 passing; branch `milestone-3-purchase-behavioural` @ `b899117` verified from a fresh clone; publication via Milestone 3 pull request PENDING (next session)** |
+| 3 | Purchase and behavioural model | **Done — PR #6 (`milestone-3-purchase-behavioural` → main) merged at `e136592`; migration 003 + `app/purchases/*` services; exit criteria AT-040..AT-046 passing; post-merge verification re-run against the merged main tree: 106 passed (`docs/evidence/milestone3_main_106_passed.log`)** |
 | 4 | Intelligence foundation | Not started |
 | 5 | Reporting and application experience | Not started |
+| 6 | Windows desktop application (usable client over the same PostgreSQL backend and services) | Not started — next product delivery target after M3 |
+| 7 | Android application (Android Studio client, same financial system) | Planned after the desktop client is functional and tested with real data |
+
+### Application delivery path (product requirement, recorded 2026-12-13)
+
+The final product must run as a usable application on the owner's Windows PC,
+then on Android. The confirmed delivery order: complete M3 purchase and
+behavioural functionality (done, above) → build a usable Windows desktop
+application → test it with real personal financial data → develop the Android
+application in Android Studio → connect both clients to the same financial
+system. This records product direction; it does not reopen architecture
+discussions. What the desktop client needs, identified from the delivered
+backend (no frontend work started): the `app.*` services are already
+client-agnostic (plain functions over psycopg with RLS owner context), so a
+desktop process can call them in-process; the missing pieces for the desktop
+milestone are (1) a first-run bootstrap that starts/ensures local PostgreSQL,
+applies migrations and seeds the owner (the pieces exist as
+`start_dev_db.py`/`apply_migrations.py`/`seed_initial_accounts.py` but are not
+yet wired as one path), (2) a thin UI-facing interface layer over the existing
+services so no UI code writes SQL, and (3) Windows packaging (Python runtime +
+embedded PostgreSQL), to be decided inside the desktop milestone.
 
 ## Milestone 1 — execution record
 
@@ -219,12 +240,18 @@ The original status text claimed "Done — PR #3" before any publication had hap
 
 ## Next recommended task
 
-Milestone 4 — Intelligence foundation: consume the purchase/behavioural data
-layer (classification dimensions, observations, funding reconciliation) to
-build behaviour profiles, prompt versions and the insight lifecycle. The M3
-schema deliberately preserved `analysis_periods`, `behavior_profiles`,
-`profile_snapshots`, `prompt_versions`/`prompt_configurations`, `insights`,
-`insight_evaluations` and `user_feedback` untouched for this milestone.
+Windows desktop application (milestone 6) — per the 2026-12-13 product
+delivery order, the next deliverable is a usable Windows desktop client over
+the existing backend: first-run bootstrap (local PostgreSQL + migrations +
+owner seeding as one path), a thin UI-facing interface layer over the
+existing `app.*` services (no SQL in UI code), and a first screen set for
+accounts, transactions and purchases. The Milestone 4 intelligence foundation
+(consuming the purchase/behavioural data layer: classification dimensions,
+observations, funding reconciliation → behaviour profiles, prompt versions,
+insight lifecycle — the M3 schema preserved `analysis_periods`,
+`behavior_profiles`, `profile_snapshots`, `prompt_versions`/
+`prompt_configurations`, `insights`, `insight_evaluations` and `user_feedback`
+for it) remains queued in the backend roadmap.
 
 ## Milestone 3 — execution record
 
@@ -324,16 +351,27 @@ service is reused, not duplicated).
   rollback round trip (stub PK restored), then the full suite:
   **106 passed, 0 failed, 0 skipped** in 1.91s. Log:
   `docs/evidence/milestone3_freshclone_pytest_106_passed.log`.
-- **Publication status: PENDING.** The branch `milestone-3-purchase-behavioural`
-  is complete and verified locally, but the GitHub publication path used for
-  Milestones 1–2 (the GitHub contents-API integration) was unavailable in the
-  implementation session, and no git-push credentials exist in the build
-  environment. Publication therefore happens as the first step of the next
-  session: push this branch, open the Milestone 3 pull request into `main`,
-  and record the merge commit here. The in-repo evidence above predates
-  publication and refers to the exact branch commit; the fresh-clone
-  procedure is identical to Milestone 2's Run D and is re-run after the
-  merge (as PR #4 did for Milestone 2).
+- **Publication status: PUBLISHED AND MERGED (2026-12-13).** The branch
+  `milestone-3-purchase-behavioural` was published to the GitHub repository
+  and PR #6 was merged into `main` as merge commit
+  `e136592c340e9488dacffe6adc04f8999ef3b456`; the branch commits are
+  preserved in main's history (merge commit — nothing rewritten). Publication
+  method: authenticated GitHub API (contents API), the build environment
+  having no git-push credentials; commit messages cite the corresponding
+  local branch commits (`0559a1f…8517ef3`) and the published tree is
+  byte-identical to local tip `8517ef3` apart from one trailing blank line in
+  this file (cosmetic only).
+- **Post-merge verification against the ACTUAL merged main (2026-12-13).**
+  Per the post-merge checklist, the Run-D verification was re-run against the
+  merged `main` tree (not the feature branch): a clean `git clone` checked
+  out at merge commit `e136592c340e9488dacffe6adc04f8999ef3b456`; fresh
+  database `pfi_m3_main_verify` — migrations 001–003 fresh-applied
+  (`Applied 3 migration(s)`), idempotent re-run (`No pending migrations`),
+  003 rollback round trip (003 columns/indexes removed, stub
+  `purchase_funding` PRIMARY KEY restored, re-apply restores every 003
+  object); then the full suite on a fresh database `pfi_m3_main_suite`:
+  **106 passed, 0 failed, 0 skipped** in 1.84s. Log:
+  `docs/evidence/milestone3_main_106_passed.log`.
 
 ### Known limitations (accepted for Milestone 3)
 
