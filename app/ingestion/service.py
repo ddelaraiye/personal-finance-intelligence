@@ -56,7 +56,7 @@ def _redact_preview(body: str, keep: int = 80) -> str:
     raw payload column.
     """
     flat = re.sub(r"\s+", " ", (body or "").strip())
-    masked = re.sub(r"\d{4,}", "\u00b7\u00b7\u00b7\u00b7", flat)
+    masked = re.sub(r"\d{4,}", "····", flat)
     return masked[:keep]
 
 
