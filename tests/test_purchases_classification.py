@@ -177,6 +177,7 @@ def test_provenance_user_assignment_is_confirmed_immediately(env):
     row = P.classifications_for(env, item["item_id"])[0]
     assert row["assigned_by"] == "user"
     assert row["confirmed_by_user"] is True
+    assert row["confirmed_at"] is not None  # confirmed at creation, not only via confirm
     env.commit()
 
 
