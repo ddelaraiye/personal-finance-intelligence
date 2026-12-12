@@ -223,13 +223,41 @@ def test_currency_mismatch_rejected(env, accounts):
     env.rollback()
 
 
-def test_duplicate_pair_allocation_rejected(env, accounts):
+def test_duplicate_active_pair_allocation_rejected(env, accounts):
     purchase = P.create_purchase(env, description="P")
     tx = post_expense(env, accounts, 500)
     P.allocate_funding(env, purchase["purchase_id"], tx, 300)
-    with pytest.raises(psycopg.errors.RaiseException, match="already allocated"):
+    with pytest.raises(psycopg.errors.RaiseException, match="already actively allocated"):
         P.allocate_funding(env, purchase["purchase_id"], tx, 200)
     env.rollback()
+
+
+def test_release_then_reallocate_same_pair_with_corrected_amount(env, accounts):
+    """The corrections workflow: after a release the SAME transaction can be
+    re-allocated to the same purchase with a corrected amount; the released
+    row stays as history and only the active allocation counts."""
+    purchase = P.create_purchase(env, description="P", total_minor=4000)
+    tx = post_expense(env, accounts, 5000)
+    P.allocate_funding(env, purchase["purchase_id"], tx, 4000)
+    env.commit()
+
+    P.release_funding(env, purchase["purchase_id"], tx, "amount corrected")
+    P.allocate_funding(env, purchase["purchase_id"], tx, 3000)
+    env.commit()
+
+    summary = P.funding_summary(env, purchase["purchase_id"])
+    assert summary["allocated_active_minor"] == 3000
+    assert summary["funding_state"] == "partially_funded"
+
+    rows = P.allocations_for(env, purchase["purchase_id"])
+    assert len(rows) == 2  # released history + corrected active allocation
+    released = [r for r in rows if r["released_at"] is not None]
+    active = [r for r in rows if r["released_at"] is None]
+    assert released[0]["allocated_minor"] == 4000
+    assert active[0]["allocated_minor"] == 3000
+
+    totals = P.expenditure_reconciliation(env)
+    assert totals["purchase_allocated_minor"] == 3000  # no double counting
 
 
 def test_release_then_reallocate_with_different_transaction(env, accounts):
