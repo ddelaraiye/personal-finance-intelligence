@@ -212,3 +212,95 @@ milestone without changing behaviour now.
 - No changes to the supplied table column sets or check constraints beyond
   D6/D10/D14 — future milestones (ingestion, behaviour, intelligence)
   consume this schema as-is.
+
+## Milestone 2 — ingestion decisions (D15–D20)
+
+### D15 — Wallet identity via explicit user mapping (`financial_accounts.external_key`)
+
+INGESTION_SPEC section 1 requires account identity to be resolved from message
+structure, sender metadata, destination identifiers "where safe, or explicit
+user mapping; if ambiguous, queue for review". Migration 002 adds a nullable
+`external_key` to `financial_accounts` with a per-owner unique partial index.
+The service resolves `candidate_account_key` (the wallet identifier parsed
+from message structure) against this mapping; anything unresolved — including
+wallet-transfer destinations — enters the review queue, and approval can bind
+the account explicitly (`approve(..., account_id=...)`). Resolution requires
+`is_active`, which keeps the deferred Telecel account unreachable by
+ingestion. Reversible: relaxed matching (e.g. alias tables) can be added later
+without touching this contract.
+
+### D16 — Two-layer duplicate detection
+
+- **Layer 1 — content fingerprint** (Milestone 1 schema, used now): sha256 of
+  `provider | sender | whitespace-normalised body`. Arrival time is excluded
+  so re-delivery, replay or backfill of the same message deduplicates;
+  distinct events differ in body content (reference/timestamp), which the
+  fixture grammar guarantees. Enforced by
+  `UNIQUE (owner_id, provider, source_fingerprint)` — the service inserts
+  with `ON CONFLICT DO NOTHING` and reports a duplicate outcome.
+- **Layer 2 — provider reference**: migration 002 promotes the Milestone 1
+  lookup index to `UNIQUE (owner_id, external_reference)` on posted
+  transactions. The same provider event arriving through a different capture
+  path (reworded message, different fingerprint) cannot post twice. Reversals
+  keep `external_reference` NULL (the Milestone 1 `reverse_transaction`
+  creates them without one), so they never collide; posted facts, including
+  the reference, are immutable by the Milestone 1 guard, which makes the
+  reference a stable dedup key. A duplicate-reference message is recorded
+  (`processing_status='parsed'`) but produces no second transaction.
+
+### D17 — Review workflow on parser_runs + `ingestion_review_queue` view
+
+`parser_runs` gains `review_status` ('pending'/'approved'/'rejected'),
+`review_note`, `reviewed_at` and `resulting_transaction_id` (same-owner FK to
+transactions). A run that requires review leaves its message
+`needs_review` and surfaces in the `ingestion_review_queue` view
+(`security_invoker = true`, RLS applies, unset owner context yields no rows).
+- Unknown messages can only be rejected: approving would fabricate fields the
+  parser never extracted (spec: "unknown or ambiguous values must not be
+  silently fabricated").
+- Rejection marks the message `ignored`; nothing ever posts from a rejected
+  item.
+- Approval re-validates and posts through the same code path as automatic
+  posting, records `resulting_transaction_id`, and links provenance.
+
+### D18 — Non-financial parsed events never post
+
+`balance_notification` and `failed_transaction` parse successfully (parser
+version and confidence are still recorded) but are routed away from the
+ledger: the message is marked `ignored` and no transaction is created
+(AT-033: a balance notification is not income; failed transactions move no
+money). OTP-like and unrelated messages are dropped at the filter boundary
+BEFORE persistence — no `source_messages` row is stored at all (AT-038, spec
+section 7). The exclusion patterns are documented as synthetic; production
+patterns require verified redacted samples (spec section 8).
+
+### D19 — Manual cash service with idempotency keys
+
+`record_manual_cash_transaction` supports expense / income / cash_deposit /
+cash_withdrawal with an optional client-supplied idempotency key stored in
+`transaction_sources.source_key` under
+`UNIQUE (owner_id, source_type, source_key) WHERE source_key IS NOT NULL`
+(migration 002). A retry with the same key returns the original transaction
+(`duplicate=true`) instead of double-posting. Manual entries post
+immediately (explicit user intent) and record provenance like ingested ones.
+Withdrawal fees remain a separate journal component (D4/AT-034 semantics).
+
+### D20 — Journal mapping defaults; no category on ingested postings
+
+Ingested postings map events onto the system chart deterministically: income
+→ 4000, payments/sends → 5990 (misc expense), fees → 5500, cash legs → the
+resolved asset accounts; `wallet_transfer` reuses the Milestone 1
+`create_transfer` and `reversal` reuses `reverse_transaction`. Header amount
+equals total journal debits (D4). Ingested transactions intentionally carry
+no accounting category — classification is behavioural/purchase-milestone
+work, and reporting must expose the unclassified count (AT-063) rather than
+pretend completeness.
+
+### Discovery recorded: provenance cannot be merged after posting
+
+The Milestone 1 immutability guard correctly blocks post-posting metadata
+updates on posted transactions (`metadata` is an immutable fact). Ingestion
+provenance therefore lives in `transaction_sources` (message → transaction),
+`parser_runs.resulting_transaction_id` (run → transaction) and — for
+transactions created through the ingestion path — the `metadata` object
+passed at creation time.
