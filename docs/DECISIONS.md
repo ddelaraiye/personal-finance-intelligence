@@ -1,0 +1,214 @@
+# Implementation Decisions — Milestone 1
+
+Records the implementation decisions made while building the PostgreSQL
+accounting foundation, especially deviations from the supplied engineering
+handoff package (`docs/spec/migrations/001_initial_schema.sql`, preserved
+verbatim for provenance). Each entry states what changed and why.
+
+## D1 — Working migration derived from the supplied package
+
+The supplied `001_initial_schema.sql` was adopted as the base: all table
+definitions, check constraints, indexes and the immutability triggers are
+kept as supplied. The working migration lives at `db/migrations/001_initial_schema.sql`;
+the original is preserved untouched under `docs/spec/migrations/`. Deviations
+are enumerated here so nothing is silently lost.
+
+## D2 — Balance-view defect fixed (`t.id IS NULL`)
+
+The supplied `financial_account_balances` view evaluates transaction status
+before handling unmatched LEFT JOIN rows. For a journal line whose
+transaction is not posted/reversed (draft, pending, needs_review, void),
+the join misses, `t.status` is NULL, `NULL NOT IN ('posted','reversed')`
+evaluates to NULL, the first WHEN branch does not match, and the CASE falls
+through to the normal-balance branch — so **unposted amounts leak into
+derived balances**.
+
+The working view adds an explicit `WHEN t.id IS NULL THEN 0` branch ahead of
+any status evaluation (plus a defensive status branch), and pins the fix
+with test `test_at019_unposted_transactions_do_not_affect_balances`.
+
+Additionally, the view is now:
+- `WITH (security_invoker = true)` so RLS applies to the querying role
+  (PostgreSQL 15+; tested on 18), and
+- carries an explicit owner predicate on `app.current_owner_id` as
+  defence in depth (unset context yields no rows).
+
+## D3 — Database-level balance enforcement via deferred constraint trigger
+
+Per `ACCOUNTING_RULES.md` §8, a row-level CHECK cannot enforce aggregate
+balance. The supplied package relied on the `post_transaction` function
+only. The working migration adds
+`enforce_posted_transaction_balances()` as a **deferred constraint trigger**
+(`DEFERRABLE INITIALLY DEFERRED`) on `transactions`: whenever a row is or
+becomes `posted`/`reversed`, at COMMIT time it verifies
+
+- at least two journal lines,
+- a single journal currency equal to the header currency,
+- total debits equal total credits,
+- header `amount_minor` equals total journal debits.
+
+This rejects unbalanced "posted" transactions **even when application code
+bypasses the posting function and sets the status directly** (AT-014b/014c
+demonstrate the rejection at commit). It complements, not replaces, the
+controlled posting function.
+
+## D4 — Header amount invariant
+
+`transactions.amount_minor` must equal the total journal debits (gross
+amount) of a posted/reversed transaction. Verified against every posting
+pattern in the spec: plain expense (2,550), income (50,000), transfer
+(10,000), withdrawal with fee (10,100 = 10,000 principal + 100 fee) and
+reversals (mirror of the original). This makes the header a verifiable
+summary rather than an unchecked duplicate; it is enforced both eagerly in
+`post_transaction` (nice error messages) and at commit in D3's trigger
+(authoritative).
+
+## D5 — `post_transaction` refinements
+
+- Returns `uuid` (the posted transaction id) instead of `void`, so callers
+  and tests can chain operations.
+- Additionally enforces: journal currency count == 1 **and** equal to the
+  header currency; header amount == total debits (D4).
+- Allowed source statuses remain `draft` and `needs_review`, as supplied.
+
+## D6 — Two apply-time bugs in the supplied package fixed
+
+The supplied migration **fails on a fresh database**: `profile_snapshots`
+and `insight_evaluations`/`user_feedback` declare composite same-owner
+foreign keys `REFERENCES behavior_profiles(owner_id, id)` /
+`REFERENCES insights(owner_id, id)`, but neither target table declared the
+required `UNIQUE (owner_id, id)`. PostgreSQL rejects such FKs with
+`InvalidForeignKey` (`there is no unique constraint matching given keys`).
+The working migration adds those composite uniques. (Discovered during the
+first fresh-database apply; exactly the class of schema risk the handoff
+asks to be reported.)
+
+## D7 — `pgcrypto` made optional
+
+The supplied migration requires `CREATE EXTENSION pgcrypto`, used only for
+`gen_random_uuid()`. `gen_random_uuid()` is built in since PostgreSQL 13;
+minimal/embedded distributions may not ship contrib modules. The extension
+creation is wrapped in an exception-tolerant DO block so the migration
+applies on any PostgreSQL 13+ installation.
+
+## D8 — Ownership isolation and RLS design
+
+- Row level security is **enabled** on every owner-scoped table (23 tables
+  total, including the future-layer tables) with policy
+  `owner_isolation`: `USING`/`WITH CHECK` on
+  `owner_id = NULLIF(current_setting('app.current_owner_id', true), '')::uuid`
+  (`app_profiles` uses `id` instead of `owner_id`).
+- Application connections use the dedicated **`pfi_app`** role (LOGIN, no
+  privileges beyond DML on public tables/functions). The role is created by
+  the migration; no password is provisioned in the repository (local trust
+  auth in dev/test). Production hosting/authentication remains an open
+  decision in the package README; credentials must come from that system's
+  secret management, never from this repository.
+- Unset owner context yields no rows everywhere (fail closed), including
+  the balance view (D2). Pinned by
+  `test_at004_unset_owner_context_fails_closed`.
+- Database administration roles (migrations, seeding, ad-hoc inspection)
+  connect as the table owner/superuser and bypass RLS by design; the app
+  path is the audited surface.
+- PostgreSQL nuance handled in the Python layer: GUC changes made inside a
+  transaction are reverted if that transaction aborts, so
+  `LedgerEnv.commit()/rollback()` re-establish the owner context after
+  every boundary (`app/ledger.py`).
+- A convenience `set_owner_context(uuid)` SQL function wraps `set_config`
+  with session scope for non-Python clients.
+
+## D9 — New SQL functions (spec-mandated capabilities)
+
+- `reverse_transaction(owner, tx, reason)`: creates a linked `reversal`
+  transaction, inserts mirror-image journal entries (debit/credit swapped,
+  same accounts), posts it, marks the original `reversed` with
+  `reversed_by_transaction_id`, and preserves the original row and its
+  journal entries untouched (AT-018). Re-reversal is rejected.
+- `create_transfer(owner, from_fa, to_fa, amount, ...)`: atomically creates
+  and posts a `transfer` transaction (debit destination asset, credit
+  source asset; no income/expense), with `transfer_group_id` set (AT-012).
+  Rejects self-transfers, non-positive amounts, currency mismatches and
+  inactive accounts (D11).
+- `create_financial_account(owner, name, provider, account_type, ...)`:
+  creates the backing ledger **asset** account and the financial account
+  atomically with matching currency (1:1 mapping per the data model;
+  AT-005). Asset codes are allocated per owner (`1010`, `1020`, …) under an
+  advisory lock to avoid allocation races.
+- `seed_default_chart_of_accounts(owner)` / `seed_default_categories(owner)`:
+  idempotent system chart (Opening Balances equity, Income/Allowance/Refund
+  income, Food/Transport/Utilities/Education/Health/fees expense) and
+  accounting categories for a new owner.
+
+## D10 — Currency consistency guards
+
+- A financial account's currency must equal its backing ledger account's
+  currency (`guard_financial_account_currency` trigger).
+- A ledger account's currency cannot change once journal entries or linked
+  financial accounts exist (`guard_ledger_account_currency_change`), so
+  recorded history cannot be silently re-denominated.
+
+## D11 — Inactive accounts cannot receive transfers
+
+`create_transfer` refuses source or destination accounts with
+`is_active = false`. This protects the deferred Telecel account (AT-003)
+from being posted to accidentally. Reversible decision: relaxing it later
+is a one-line change plus a test update.
+
+## D12 — Migration runner and rollback strategy
+
+- `app/db.py` tracks applied migrations in `schema_migrations` (created by
+  the runner, not by migration files) and executes each `NNN_*.sql` in
+  filename order; `*.down.sql` files are skipped by the forward runner.
+- `001_initial_schema.down.sql` drops all migration-created objects for a
+  clean rollback (verified by a drop → re-apply round trip). The
+  `schema_migrations` table is intentionally kept across rollbacks so the
+  runner's history stays consistent.
+- `scripts/apply_migrations.py` is the CLI entry point (`--ensure-db`
+  creates the database if missing); re-running is a no-op.
+
+## D13 — Test harness
+
+- pytest + psycopg 3 against a **fresh throwaway database** per session
+  (`PFI_TEST_DB`, default `pfi_test`): dropped, recreated, migrations
+  applied by the session fixture — no reliance on pre-existing state.
+- All application operations run through the `pfi_app` role with RLS owner
+  context — the same path production code must use. AT-004 additionally
+  opens a second owner connection to prove cross-owner isolation and fail-
+  closed behaviour.
+- Database-level integrity is exercised directly: AT-014b/014c bypass the
+  posting function and demonstrate the deferred trigger rejecting an
+  unbalanced posting at COMMIT; AT-017 exercises the immutability guards;
+  AT-015/016 exercise row CHECK constraints.
+- Each test operates on its own owner and is rolled back at teardown; data
+  that must be visible to another connection is committed explicitly.
+
+## D14 — Additive index for Milestone 2
+
+`idx_transactions_owner_external_ref` (partial, on
+`(owner_id, external_reference) WHERE external_reference IS NOT NULL`)
+supports provider-reference duplicate detection in the acquisition
+milestone without changing behaviour now.
+
+## Known limitations (accepted for Milestone 1)
+
+- Asset balances may go negative: the spec does not require an overdraft
+  check, and enforcing one belongs to ingestion/workflow validation, not
+  the ledger core. Revisit if a posting-time non-negative rule is wanted.
+- Asset code allocation is serialised per owner via an advisory lock —
+  correct for personal single-user use; revisit only for multi-writer
+  scale.
+- The deferred balance trigger checks rows touched in the current commit;
+  previously posted rows are not re-checked on every commit (by design —
+  their journal lines are immutable, D3/D2 guards cover mutations).
+- `schema_migrations` is writable by `pfi_app` via default privileges;
+  harmless (bookkeeping only) but noted for the record.
+
+## Deviations deliberately NOT made
+
+- No ORM, no framework, no background workers, no API layer: Milestone 1 is
+  the database foundation plus a thin psycopg access layer, per the
+  handoff's discretion rules ("do not add technologies merely because they
+  are fashionable").
+- No changes to the supplied table column sets or check constraints beyond
+  D6/D10/D14 — future milestones (ingestion, behaviour, intelligence)
+  consume this schema as-is.
