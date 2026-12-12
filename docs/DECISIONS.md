@@ -304,3 +304,143 @@ provenance therefore lives in `transaction_sources` (message → transaction),
 `parser_runs.resulting_transaction_id` (run → transaction) and — for
 transactions created through the ingestion path — the `metadata` object
 passed at creation time.
+
+## Milestone 3 — purchase and behavioural model decisions (D21–D30)
+
+### D21 — Purchase lifecycle is a database-enforced state machine
+
+`purchase_records.status` ('draft'/'completed'/'cancelled') with guard trigger
+`guard_purchase_lifecycle`: transitions are forward-only (draft → completed |
+cancelled, completed → cancelled), a cancelled purchase is frozen (no edits of
+any kind), and cancelling requires releasing all active funding allocations
+first (a cancelled purchase must never silently keep counting ledger-confirmed
+expenditure). CRUD runs through controlled SQL functions (`create_purchase`,
+`update_purchase`, `complete_purchase`, `cancel_purchase`) and the guard fires
+even on raw SQL. Completed purchases stay editable: the purchase happened,
+itemisation/funding is enrichment that may still be corrected.
+
+### D22 — Funding is active-allocation bookkeeping; only posted expenses fund
+
+- `purchase_funding` gains `released_at`/`released_reason`: an allocation is
+  ACTIVE while `released_at IS NULL` and only active allocations count.
+  Released rows are retained as history (never deleted), so the audit trail of
+  funding changes survives.
+- Eligible funding transactions = **posted `expense` transactions only**
+  (checked eagerly in `allocate_purchase_funding` and re-checked at COMMIT by
+  constraint trigger). Transfers move money between own accounts (not
+  expenditure), reversals compensate earlier postings, income/fees/adjustments
+  are not purchase funding. Tightest safe rule; widening it later is a
+  one-line change plus test updates.
+- Duplicate (purchase, transaction) pairs are rejected ("release it first");
+  after a release, funding continues with a different transaction.
+- Purchase values, funding allocations and ledger values are kept conceptually
+  distinct and are reconciled by views (D26), never collapsed into one number.
+
+### D23 — Over-allocation prevention: row locks + deferred constraint triggers
+
+`allocate_purchase_funding` locks both the transaction row and the purchase
+row (`SELECT … FOR UPDATE`), serialising competing allocators: a waiter
+re-reads capacity after the lock holder commits (READ COMMITTED gives each
+statement a fresh snapshot). The authoritative guarantee is database-level,
+mirroring the Milestone 1 D3 pattern — deferred constraint triggers reject at
+COMMIT, even for raw SQL that bypasses the service:
+
+- `trg_enforce_transaction_allocation_capacity`: a transaction with active
+  allocations must be posted, of type 'expense', not over-allocated, and
+  currency-consistent with the purchases it funds;
+- `trg_enforce_purchase_allocation_bounds`: a funded purchase may not be
+  cancelled, over-funded, or re-denominated;
+- `trg_enforce_purchase_item_total`: item amounts may be incomplete but never
+  exceed a known total.
+
+Concurrency is pinned by a two-connection test: a racer that allocates after
+full capacity is consumed is refused, and active allocations total exactly the
+transaction amount (no double counting).
+
+### D24 — Reversals auto-release allocations; M1 reverse_transaction untouched
+
+When a transaction transitions to 'reversed', trigger
+`trg_release_purchase_funding_on_reversal` releases its active allocations in
+the same commit with reason 'transaction_reversed'. Reversed money therefore
+never keeps counting as purchase funding. The purchase record itself is
+untouched (the purchase still happened; its ledger funding becomes
+unconfirmed, which the reconciliation views make visible). No Milestone 1
+function was modified.
+
+### D25 — Cash purchases reuse the Milestone 2 manual service
+
+`record_cash_purchase` (app/purchases/cash.py) is ONE operation: it creates
+the purchase, records the expense through the existing
+`record_manual_cash_transaction` (no second expenditure system), allocates the
+posted transaction's full header amount to the purchase, and completes it.
+The purchase total equals the transaction header amount (goods + any fee —
+the fee is part of what was paid, and remains a separate journal component).
+Everything runs inside the caller's transaction: a mid-flow failure leaves no
+orphan transaction and no unlinked purchase (pinned by a test). Idempotency
+uses `purchase_records.source_key` (unique per owner, D29): a retry returns
+the original purchase and reports duplicate=true. Historical or incomplete
+purchases are recorded with `create_purchase` only (no confirmed ledger
+funding) and stay distinguishable through reconciliation
+(`funding_state='unfunded'`, `ledger_confirmed=false`).
+
+### D26 — Three expenditure definitions and reconciliation views
+
+- **Ledger-confirmed expenditure** (`posted_expense_minor`): sum of posted
+  expense transactions. Reversed originals are excluded (their reversal
+  transactions net them out) and type='reversal' rows are not expenditure.
+- **Purchase-allocated expenditure** (`purchase_allocated_minor`): active
+  allocations to non-cancelled purchases funded by posted expenses. Never
+  double counted: active allocations per transaction are DB-capped at the
+  transaction amount (D23).
+- **Purchase-declared expenditure** (`purchase_declared_minor`): known
+  purchase totals (NULL totals excluded — incomplete records are never
+  presented as complete numbers).
+- `unreconciled_difference_minor` = declared − allocated (positive: purchases
+  without confirmed funding; negative: funding allocated to open-total
+  purchases). `unallocated_expense_minor` = ledger-confirmed expenditure with
+  no purchase attribution (kept visible, never silently assumed).
+- Views `purchase_reconciliation` (per purchase, with `funding_state`:
+  unfunded / allocated_open_total / partially_funded / fully_funded /
+  cancelled, and `ledger_confirmed` boolean) and `expenditure_reconciliation`
+  (owner totals) are `security_invoker` and fail closed without owner context.
+
+### D27 — Classification: three dimensions, provenance, no versioning
+
+The three dimensions stay independent label namespaces
+(`classification_labels.dimension`: accounting / nutritional /
+behavioral_function; UNIQUE (owner, dimension, name) — the same name may exist
+in different dimensions). Item assignments are many-to-many with provenance:
+`assigned_by` ('user'/'system'/'import'), `confirmed_by_user`, and new
+`confirmed_at`. Assigning is idempotent (`assign_item_classification` returns
+whether it inserted); user assignments are stored user-confirmed, system
+suggestions stay unconfirmed until an explicit `confirm_item_classification`.
+`seed_default_classification_labels` idempotently seeds the spec's default
+label sets. No classification versioning in this milestone (deliberate —
+avoids unnecessary elaboration; history remains reconstructible from rows).
+
+### D28 — Behavioural metadata stays optional; durations live on observations
+
+`behavior_observations` (Milestone 1 schema, now driven end to end) carries
+situation/state/planned_status, expected and actual duration (independent —
+AT-045), utility and regret scores (1–5, database CHECKs — AT-046). A purchase
+can be accounted for with zero observations (AT-042). Durations are NOT
+duplicated onto purchase_items: item-level observations reference the item,
+purchase-level ones the purchase. Itemisation may be partial (items without
+amounts, totals without items) but never contradictory (D23 trigger).
+
+### D29 — Purchase idempotency keys
+
+`purchase_records.source_key` with `UNIQUE (owner_id, source_key) WHERE
+source_key IS NOT NULL` mirrors the Milestone 2 manual-entry idempotency
+(D19): recording purchases — including the whole cash-purchase flow — is
+safely retryable.
+
+### D30 — Deliberately NOT done in Milestone 3
+
+No AI/insight generation, no adaptive prompts, no forecasting, no weekly
+reports or Financial Wrapped, no production SMS ingestion, no frontend, and
+no reporting beyond the reconciliation views (AT-063/AT-064 reporting
+coverage belongs to the reporting milestone). Transactions still carry no
+accounting category (D20 unchanged); classification is item-level. No
+purchase↔transaction metadata rewriting: posted financial facts remain
+immutable; purchases reference them.
